@@ -20,7 +20,8 @@ First release.
 - `backup` module: nightly encrypted restic backup to Backblaze B2 or S3, 30-day deletion protection, restore test.
 - `downloads` module: Seerr, Radarr, Sonarr, Prowlarr, qBittorrent and Maintainerr with 1080p quality profiles;
   VPN-only through Gluetun unless the home connection is explicitly allowed. Requires
-  `DOWNLOADS_ACCEPT_RESPONSIBILITY=true` (see Legal use in `docs/downloads.md`).
+  `DOWNLOADS_ACCEPT_RESPONSIBILITY=true` (see Legal use in `docs/downloads.md`). Search sites paused after an
+  outage are re-tested automatically, followed by one search for missing items.
 - `dashboard` module: Homepage on port 3000 with a Mac status panel and read-only Docker access.
 - Encrypted vaults for archives (`homecider vault`).
 - Guide for remote access with Tailscale (`docs/remote-access.md`).
