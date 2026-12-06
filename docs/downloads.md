@@ -52,6 +52,22 @@ VPN_PORT_FORWARDING VPN_PORT_FORWARDING_PROVIDER` (see Gluetun's wiki for your p
 - Maintainerr rules: fully watched films and seasons go to a "Leaving soon" collection 6 days after the last
   view and are deleted 1 day later. Unwatched media is never matched.
 
+## Search sites after an outage
+
+When a search site fails, for example while the internet is down, Prowlarr, Radarr and Sonarr stop using it for a
+growing time, up to many hours, and do not try again when the internet comes back. Nothing new is found until then.
+
+The alerts job (every 5 minutes) checks the three apps:
+
+- **Outage** (every search site of an app paused): it re-tests them every 5 minutes; a passing test clears the
+  pause. When the sites work again, Radarr and Sonarr start a search for missing movies or episodes (at most once
+  every 6 hours), so requests made during the outage are picked up, and you get "Search sites back".
+- **One or a few sites paused** (a flaky or gone site): re-tested once an hour, with no message and no search.
+- A pause that lasts over an hour gives one "Search sites paused" alert with the site's name: remove or replace a
+  site that is gone in Prowlarr.
+
+Code: `modules/downloads/indexer-recovery.py`.
+
 ## One-time setup in the web UIs
 
 1. Radarr, Sonarr, Prowlarr: open each and set the login (Forms, Required) immediately.

@@ -52,6 +52,18 @@ if uses_docker; then
   check containers "$(twice containers "$([ -n "$bad" ] && echo 1 || echo 0)")" "Container problem" "$bad"
 fi
 
+# Search sites paused by Prowlarr, Radarr or Sonarr after failures (often an internet outage): re-test them so
+# downloads resume, and search for what was requested meanwhile. Alert only after an hour (a site is gone).
+if has_module downloads; then
+  idx="$(PROWLARR_API_KEY="${PROWLARR_API_KEY:-}" RADARR_API_KEY="${RADARR_API_KEY:-}" SONARR_API_KEY="${SONARR_API_KEY:-}" \
+    STATE_DIR="$state" python3 "$HC_ROOT/modules/downloads/indexer-recovery.py" 2>/dev/null || echo ok)"
+  case "$idx" in recovered:*)
+    notify "Search sites back" "They were paused after failures (often an internet outage); re-tested, and a search for missing items started: $(echo "${idx#recovered: }" | cut -d';' -f1)" arrows_counterclockwise ;;
+  esac
+  case "$idx" in *paused:*) p=1 ;; *) p=0 ;; esac
+  check indexers-paused "$p" "Search sites paused" "Paused for over an hour and still failing tests: ${idx#*paused: }"
+fi
+
 # VPN port forwarding on but no forwarded port: downloads are slow and seeding barely works. Gluetun writes the
 # port to this file (VPN_PORT_FORWARDING_STATUS_FILE, set in docker-compose.vpn.yml). An unhealthy Gluetun
 # container is reported by the container check above.
