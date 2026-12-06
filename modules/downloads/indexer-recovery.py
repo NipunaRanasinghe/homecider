@@ -1,15 +1,18 @@
 """Undo indexer back-off after an outage. Called by the alerts job (modules/core/alerts.sh) every 5 minutes.
 
 When a search site fails (for example while the internet is down), Prowlarr, Radarr and Sonarr stop using it for a
-growing time, up to many hours, and do not try again on their own when the internet comes back. For each app that
-reports paused indexers, this script re-tests them: every run (5 minutes) during the first hour of a pause, then
-once an hour. A passing test clears the pause. When Radarr or Sonarr goes from paused to working, it starts a search for missing movies or episodes, once,
-so requests made during the outage are picked up.
+growing time, up to many hours, and do not try again on their own when the internet comes back.
+
+- Outage (every search site of an app paused): re-test every run (5 minutes). When the app has working sites again,
+  report it as recovered and, for Radarr and Sonarr, start a search for missing movies or episodes, at most once
+  every 6 hours per app, so requests made during the outage are picked up.
+- Some sites paused (a flaky or gone site): re-test once an hour, quietly. Not reported as recovered and no search,
+  so a site that fails and recovers on its own does not cause messages or searches.
+- A pause that lasts over an hour is reported (alert in the alerts job); a short outage is not.
 
 Environment: PROWLARR_API_KEY, RADARR_API_KEY, SONARR_API_KEY (an app without a key is skipped), STATE_DIR (where
-the pause flags and test times are kept), and for tests PROWLARR_URL, RADARR_URL, SONARR_URL.
-Prints one line: "ok", or "recovered: <apps>" and/or "paused: <app> (<indexers>)", separated by "; ". An app is
-listed as paused only after an hour, so a short outage gives no alert.
+the flags and times are kept), and for tests PROWLARR_URL, RADARR_URL, SONARR_URL.
+Prints one line: "ok", or "recovered: <apps>" and/or "paused: <app> (<indexers>)", separated by "; ".
 """
 import json
 import os
@@ -22,9 +25,13 @@ APPS = [  # Prowlarr first: Radarr and Sonarr reach the sites through it.
     ("radarr", "http://localhost:7878/api/v3", "MissingMoviesSearch"),
     ("sonarr", "http://localhost:8989/api/v3", "MissingEpisodeSearch"),
 ]
-# Health checks Radarr and Sonarr use for indexers that are paused after failures.
+# Health checks Radarr and Sonarr use for indexers that are paused after failures. Their messages start with "All"
+# when no site is usable ("All indexers are unavailable ...", "All search-capable indexers are ...").
 PAUSE_CHECKS = {"IndexerStatusCheck", "IndexerLongTermStatusCheck", "IndexerRssCheck", "IndexerSearchCheck"}
-ALERT_AFTER = 3600        # seconds paused before the app is reported (and tested only hourly)
+ALERT_AFTER = 3600         # seconds a pause lasts before it is reported
+OUTAGE_RETEST = 300 - 30   # every alerts run (5 minutes, with some slack)
+SITE_RETEST = 3600         # some sites paused: hourly
+SEARCH_COOLDOWN = 6 * 3600
 
 
 def call(base, key, path, body=None):
@@ -41,16 +48,22 @@ def call(base, key, path, body=None):
 
 
 def paused(name, base, key):
-    """Names of paused indexers, or [] when none are paused."""
+    """(names of paused indexers, True when every site is paused)."""
     if name == "prowlarr":
         now = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
-        status = [s for s in call(base, key, "/indexerstatus") if (s.get("disabledTill") or "") > now]
-        if not status:
-            return []
-        names = {i["id"]: i["name"] for i in call(base, key, "/indexer")}
-        return [names.get(s["indexerId"], str(s["indexerId"])) for s in status]
+        down = {s["indexerId"] for s in call(base, key, "/indexerstatus") if (s.get("disabledTill") or "") > now}
+        if not down:
+            return [], False
+        indexers = [i for i in call(base, key, "/indexer") if i.get("enable", True)]
+        names = [i["name"] for i in indexers if i["id"] in down]
+        return names, all(i["id"] in down for i in indexers)
     msgs = [h.get("message", "") for h in call(base, key, "/health") if h.get("source") in PAUSE_CHECKS]
-    return [m.split(": ", 1)[1] if ": " in m else "all" for m in msgs]
+    names = [m.split(": ", 1)[1] if ": " in m else "all" for m in msgs]
+    return names, any(m.startswith("All ") for m in msgs)
+
+
+def age(path):
+    return time.time() - os.path.getmtime(path) if os.path.exists(path) else None
 
 
 def main():
@@ -62,26 +75,29 @@ def main():
         if not key:
             continue
         base = os.environ.get(name.upper() + "_URL", default_url)
-        flag = os.path.join(state, ".indexers-paused-" + name)
-        stamp = os.path.join(state, ".indexers-tested-" + name)
+        f = lambda kind: os.path.join(state, ".indexers-%s-%s" % (kind, name))
         try:
-            now_paused = paused(name, base, key)
-            if now_paused and not os.path.exists(flag):
-                open(flag, "w").close()  # its age is how long the pause has lasted
-            age = time.time() - os.path.getmtime(flag) if os.path.exists(flag) else 0
-            last_test = os.path.getmtime(stamp) if os.path.exists(stamp) else 0
-            if now_paused and time.time() - last_test >= (300 - 30 if age < ALERT_AFTER else ALERT_AFTER):
-                open(stamp, "w").close()
+            names, all_down = paused(name, base, key)
+            for kind, on in (("paused", names), ("outage", all_down)):  # the flag's age is how long it has lasted
+                if on and not os.path.exists(f(kind)):
+                    open(f(kind), "w").close()
+            last_test = age(f("tested"))
+            if names and (last_test is None or last_test >= (OUTAGE_RETEST if all_down else SITE_RETEST)):
+                open(f("tested"), "w").close()
                 call(base, key, "/indexer/testall", {})
-                now_paused = paused(name, base, key)
-            if now_paused:
-                if age >= ALERT_AFTER:
-                    still.append("%s (%s)" % (name, ", ".join(sorted(set(now_paused)))))
-            elif os.path.exists(flag):
-                os.remove(flag)
-                if search:
-                    call(base, key, "/command", {"name": search})
+                names, all_down = paused(name, base, key)
+            if names:
+                if (age(f("paused")) or 0) >= ALERT_AFTER:
+                    still.append("%s (%s)" % (name, ", ".join(sorted(set(names)))))
+            elif os.path.exists(f("paused")):
+                os.remove(f("paused"))
+            if not all_down and os.path.exists(f("outage")):
+                os.remove(f("outage"))
                 recovered.append(name)
+                last_search = age(f("searched"))
+                if search and (last_search is None or last_search >= SEARCH_COOLDOWN):
+                    open(f("searched"), "w").close()
+                    call(base, key, "/command", {"name": search})
         except (OSError, ValueError):  # app not running or not answering: the alerts container check reports that
             continue
     parts = (["recovered: " + " ".join(recovered)] if recovered else []) + (["paused: " + "; ".join(still)] if still else [])

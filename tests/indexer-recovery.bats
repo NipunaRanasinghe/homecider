@@ -14,28 +14,31 @@ path = sys.argv[1]
 def load(): return json.load(open(path))
 def save(s): json.dump(s, open(path, "w"))
 class H(BaseHTTPRequestHandler):
+    # s["paused"][app] is "all" (every site paused) or "one" (SiteOne only); s["fixes"] lists apps a test clears.
     def reply(self, code, body):
         b = json.dumps(body).encode(); self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def app(self): return self.path.split("/")[1]
     def do_GET(self):
-        s = load(); a = self.app(); p = a in s["paused"]
+        s = load(); mode = s["paused"].get(self.app())
         if self.path.endswith("/indexerstatus"):
-            self.reply(200, [{"indexerId": 1, "disabledTill": "2999-01-01T00:00:00Z"}] if p else [])
+            ids = {"all": [1, 2], "one": [1]}.get(mode, [])
+            self.reply(200, [{"indexerId": i, "disabledTill": "2999-01-01T00:00:00Z"} for i in ids])
         elif self.path.endswith("/indexer"):
-            self.reply(200, [{"id": 1, "name": "SiteOne"}])
+            self.reply(200, [{"id": 1, "name": "SiteOne", "enable": True}, {"id": 2, "name": "SiteTwo", "enable": True}])
         elif self.path.endswith("/health"):
-            self.reply(200, [{"source": "IndexerSearchCheck", "message": "Indexers unavailable due to failures: SiteOne"}] if p else
-                       [{"source": "UpdateCheck", "message": "unrelated"}])
+            msg = {"all": [{"source": "IndexerSearchCheck", "message": "All search-capable indexers are temporarily unavailable due to recent indexer errors"}],
+                   "one": [{"source": "IndexerStatusCheck", "message": "Indexers unavailable due to failures: SiteOne"}]}.get(mode, [])
+            self.reply(200, msg + [{"source": "UpdateCheck", "message": "unrelated"}])
     def do_POST(self):
         s = load(); a = self.app(); body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
-        s["calls"].append(a + " " + (self.path.rsplit("/", 1)[1] if "testall" in self.path else body.get("name", "")))
+        s["calls"].append(a + " " + ("testall" if "testall" in self.path else body.get("name", "")))
         if "testall" in self.path and a in s["fixes"]:
-            s["paused"].remove(a)
-        save(s); self.reply(200 if a not in s["paused"] else 400, [{"id": 1, "isValid": a not in s["paused"]}])
+            s["paused"].pop(a, None)
+        save(s); self.reply(400 if a in s["paused"] else 200, [{"id": 1, "isValid": a not in s["paused"]}])
     def log_message(self, *x): pass
-s = HTTPServer(("127.0.0.1", 0), H); print(s.server_port, flush=True); s.serve_forever()
+srv = HTTPServer(("127.0.0.1", 0), H); print(srv.server_port, flush=True); srv.serve_forever()
 EOF
-  echo '{"paused": [], "fixes": [], "calls": []}' > "$FAKE"
+  echo '{"paused": {}, "fixes": [], "calls": []}' > "$FAKE"
   # Started in a subshell so stopping it in teardown prints no job message.
   ( python3 "$BATS_TEST_TMPDIR/fake.py" "$FAKE" > "$BATS_TEST_TMPDIR/port" & echo $! > "$BATS_TEST_TMPDIR/pid" )
   for _ in $(seq 1 50); do [ -s "$BATS_TEST_TMPDIR/port" ] && break; sleep 0.1; done
@@ -57,8 +60,8 @@ run_it() { run python3 "$REPO/modules/downloads/indexer-recovery.py"; }
   [ "$(calls)" = "" ]
 }
 
-@test "indexers: paused after an outage are re-tested, then missing items are searched once" {
-  fake 's["paused"] = ["prowlarr", "radarr", "sonarr"]; s["fixes"] = ["prowlarr", "radarr", "sonarr"]'
+@test "indexers: an outage (every site paused) is re-tested, then missing items are searched once" {
+  fake 's["paused"] = {"prowlarr": "all", "radarr": "all", "sonarr": "all"}; s["fixes"] = ["prowlarr", "radarr", "sonarr"]'
   run_it
   [ "$output" = "recovered: prowlarr radarr sonarr" ]
   [ "$(calls)" = "prowlarr testall | radarr testall | radarr MissingMoviesSearch | sonarr testall | sonarr MissingEpisodeSearch" ]
@@ -67,8 +70,8 @@ run_it() { run python3 "$REPO/modules/downloads/indexer-recovery.py"; }
   [ "$(calls)" = "prowlarr testall | radarr testall | radarr MissingMoviesSearch | sonarr testall | sonarr MissingEpisodeSearch" ]
 }
 
-@test "indexers: still failing (internet down) is retried, but not reported in the first hour" {
-  fake 's["paused"] = ["radarr"]'
+@test "indexers: during an outage the test is repeated every run, without a report in the first hour" {
+  fake 's["paused"] = {"radarr": "all"}'
   PROWLARR_API_KEY= SONARR_API_KEY= run_it
   [ "$output" = ok ]
   [ "$(calls)" = "radarr testall" ]
@@ -81,19 +84,46 @@ run_it() { run python3 "$REPO/modules/downloads/indexer-recovery.py"; }
   [ "$(calls)" = "radarr testall | radarr testall | radarr MissingMoviesSearch" ]
 }
 
-@test "indexers: paused for over an hour is reported and then tested only hourly" {
-  fake 's["paused"] = ["prowlarr"]'
+@test "indexers: one flaky site that pauses and recovers on its own gives no message and no search" {
+  fake 's["paused"] = {"radarr": "one"}'
+  PROWLARR_API_KEY= SONARR_API_KEY= run_it   # first sight: tested once
+  [ "$output" = ok ]
+  fake 's["paused"] = {}'
+  PROWLARR_API_KEY= SONARR_API_KEY= run_it   # it recovers by itself
+  [ "$output" = ok ]
+  fake 's["paused"] = {"radarr": "one"}'
+  PROWLARR_API_KEY= SONARR_API_KEY= run_it   # paused again minutes later: not re-tested before an hour
+  [ "$output" = ok ]
+  [ "$(calls)" = "radarr testall" ]
+}
+
+@test "indexers: a site paused for over an hour is reported and tested hourly" {
+  fake 's["paused"] = {"prowlarr": "one"}'
   mkdir -p "$STATE_DIR"
   touch -t "$(date -v-2H +%Y%m%d%H%M)" "$STATE_DIR/.indexers-paused-prowlarr"
   touch -t "$(date -v-10M +%Y%m%d%H%M)" "$STATE_DIR/.indexers-tested-prowlarr"
   RADARR_API_KEY= SONARR_API_KEY= run_it
   [ "$output" = "paused: prowlarr (SiteOne)" ]
-  [ "$(calls)" = "" ]                   # tested 10 minutes ago: next test after an hour
+  [ "$(calls)" = "" ]
+  touch -t "$(date -v-61M +%Y%m%d%H%M)" "$STATE_DIR/.indexers-tested-prowlarr"
+  RADARR_API_KEY= SONARR_API_KEY= run_it
+  [ "$(calls)" = "prowlarr testall" ]
+}
+
+@test "indexers: a second outage within 6 hours does not search again" {
+  fake 's["paused"] = {"radarr": "all"}; s["fixes"] = ["radarr"]'
+  PROWLARR_API_KEY= SONARR_API_KEY= run_it
+  [ "$output" = "recovered: radarr" ]
+  fake 's["paused"] = {"radarr": "all"}'
+  rm "$STATE_DIR/.indexers-tested-radarr"
+  PROWLARR_API_KEY= SONARR_API_KEY= run_it
+  [ "$output" = "recovered: radarr" ]
+  [ "$(calls)" = "radarr testall | radarr MissingMoviesSearch | radarr testall" ]
 }
 
 @test "indexers: an app that does not answer is skipped" {
   export RADARR_URL=http://127.0.0.1:9/radarr
-  fake 's["paused"] = ["sonarr"]; s["fixes"] = ["sonarr"]'
+  fake 's["paused"] = {"sonarr": "all"}; s["fixes"] = ["sonarr"]'
   PROWLARR_API_KEY= run_it
   [ "$output" = "recovered: sonarr" ]
 }
