@@ -78,6 +78,7 @@ done
 write_env
 
 QBIT_INTERFACE=$qbit_if sh "$dir/qbittorrent-setup.sh"
+RADARR_API_KEY="${RADARR_API_KEY:-}" python3 "$dir/radarr-setup.py"
 dc downloads run --rm -T recyclarr sync < /dev/null
 
 # Cleanup rules need Maintainerr connected to Jellyfin, Radarr and Sonarr (done once in its web UI).

@@ -49,6 +49,8 @@ VPN_PORT_FORWARDING VPN_PORT_FORWARDING_PROVIDER` (see Gluetun's wiki for your p
 - Quality profiles from `modules/downloads/recyclarr.yml` (TRaSH Guides templates): 1080p only, H.264 or HEVC,
   DTS audio and Dolby Vision without HDR fallback rejected, SDR preferred, films at most 66 MB per minute
   (8 GB for 2 hours), episodes at most 50 MB per minute.
+- Radarr: releases tagged `ESub` (an English subtitle track, common in Indian releases) are not rejected as
+  hardcoded subtitles (Settings → Indexers → Whitelisted Hardcoded Subs). Words you add there are kept.
 - Maintainerr rules: fully watched films and seasons go to a "Leaving soon" collection 6 days after the last
   view and are deleted 1 day later. Unwatched media is never matched.
 
@@ -65,3 +67,11 @@ VPN_PORT_FORWARDING VPN_PORT_FORWARDING_PROVIDER` (see Gluetun's wiki for your p
    (needed for download progress).
 6. Maintainerr (`ssh -L 6246:localhost:6246 <mac>`): connect Jellyfin (`http://host.docker.internal:8096`, an
    API key), Radarr and Sonarr, then run `homecider apply` again to add the cleanup rules.
+
+## Troubleshooting
+
+**An indexer is in Prowlarr but not in Radarr.** Prowlarr's log shows "No Results in configured categories" for
+it. Radarr tests a new indexer with an empty search in the movie categories; some sites list their latest uploads
+without categories (Prowlarr shows them as Other), so the test fails even though searching by title works. Fix:
+Prowlarr → Settings → Apps → Radarr → Sync Categories, add **Other** (8000), save, then System → Tasks → Application
+Indexer Sync. Radarr may then see a few more unrelated results; it rejects them by title.
