@@ -6,7 +6,8 @@ setup() {
   FAKE="$BATS_TEST_TMPDIR/fake.json"
   cat > "$BATS_TEST_TMPDIR/fake.py" <<'PY'
 import json, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
 path = sys.argv[1]
 class H(BaseHTTPRequestHandler):
     def reply(self, body):
@@ -17,11 +18,13 @@ class H(BaseHTTPRequestHandler):
         s = json.load(open(path)); s["config"] = json.loads(self.rfile.read(int(self.headers["Content-Length"]))); s["puts"] += 1
         json.dump(s, open(path, "w")); self.reply(s["config"])
     def log_message(self, *x): pass
-srv = HTTPServer(("127.0.0.1", 0), H); print(srv.server_port, flush=True); srv.serve_forever()
+# Not HTTPServer: it looks up the host name at start, which takes over 5 s on GitHub's macOS runners.
+srv = TCPServer(("127.0.0.1", 0), H); print(srv.server_address[1], flush=True); srv.serve_forever()
 PY
   # Started in a subshell so stopping it in teardown prints no job message.
   ( python3 "$BATS_TEST_TMPDIR/fake.py" "$FAKE" > "$BATS_TEST_TMPDIR/port" & echo $! > "$BATS_TEST_TMPDIR/pid" )
   for _ in $(seq 1 50); do [ -s "$BATS_TEST_TMPDIR/port" ] && break; sleep 0.1; done
+  [ -s "$BATS_TEST_TMPDIR/port" ] || { echo "fake server did not start"; return 1; }
   export RADARR_URL="http://127.0.0.1:$(cat "$BATS_TEST_TMPDIR/port")" RADARR_API_KEY=k
 }
 teardown() { kill "$(cat "$BATS_TEST_TMPDIR/pid")" 2>/dev/null || true; }
