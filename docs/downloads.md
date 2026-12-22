@@ -65,6 +65,8 @@ The alerts job (every 5 minutes) checks the three apps:
 - **One or a few sites paused** (a flaky or gone site): re-tested once an hour, with no message and no search.
 - A pause that lasts over an hour gives one "Search sites paused" alert with the site's name: remove or replace a
   site that is gone in Prowlarr.
+- If the check itself fails twice in a row, you get "Search site check failed"; the error is in
+  `~/Library/Logs/homecider/alerts.log`.
 
 Code: `modules/downloads/indexer-recovery.py`.
 

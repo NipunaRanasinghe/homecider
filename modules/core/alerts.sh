@@ -54,14 +54,17 @@ fi
 
 # Search sites paused by Prowlarr, Radarr or Sonarr after failures (often an internet outage): re-test them so
 # downloads resume, and search for what was requested meanwhile. Alert only after an hour (a site is gone).
+# If the script itself fails, its error goes to alerts.log and the paused alert stays as it was.
 if has_module downloads; then
   idx="$(PROWLARR_API_KEY="${PROWLARR_API_KEY:-}" RADARR_API_KEY="${RADARR_API_KEY:-}" SONARR_API_KEY="${SONARR_API_KEY:-}" \
-    STATE_DIR="$state" python3 "$HC_ROOT/modules/downloads/indexer-recovery.py" 2>/dev/null || echo ok)"
+    STATE_DIR="$state" python3 "$HC_ROOT/modules/downloads/indexer-recovery.py")" && idx_failed=0 || idx_failed=1
+  check indexers-check "$(twice indexers-check "$idx_failed")" "Search site check failed" "Paused search sites are not re-tested. See $HC_LOGS/alerts.log."
   case "$idx" in recovered:*)
     notify "Search sites back" "They were paused after failures (often an internet outage); re-tested, and a search for missing items started: $(echo "${idx#recovered: }" | cut -d';' -f1)" arrows_counterclockwise ;;
   esac
   case "$idx" in *paused:*) p=1 ;; *) p=0 ;; esac
-  check indexers-paused "$p" "Search sites paused" "Paused for over an hour and still failing tests: ${idx#*paused: }"
+  [ "$idx_failed" = 1 ] ||
+    check indexers-paused "$p" "Search sites paused" "Paused for over an hour and still failing tests: ${idx#*paused: }"
 fi
 
 # VPN port forwarding on but no forwarded port: downloads are slow and seeding barely works. Gluetun writes the
