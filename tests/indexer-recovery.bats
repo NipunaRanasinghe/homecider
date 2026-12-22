@@ -9,7 +9,8 @@ setup() {
   FAKE="$BATS_TEST_TMPDIR/fake.json"
   cat > "$BATS_TEST_TMPDIR/fake.py" <<'EOF'
 import json, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
 path = sys.argv[1]
 def load(): return json.load(open(path))
 def save(s): json.dump(s, open(path, "w"))
@@ -36,12 +37,14 @@ class H(BaseHTTPRequestHandler):
             s["paused"].pop(a, None)
         save(s); self.reply(400 if a in s["paused"] else 200, [{"id": 1, "isValid": a not in s["paused"]}])
     def log_message(self, *x): pass
-srv = HTTPServer(("127.0.0.1", 0), H); print(srv.server_port, flush=True); srv.serve_forever()
+# Not HTTPServer: it looks up the host name at start, which takes over 5 s on GitHub's macOS runners.
+srv = TCPServer(("127.0.0.1", 0), H); print(srv.server_address[1], flush=True); srv.serve_forever()
 EOF
   echo '{"paused": {}, "fixes": [], "calls": []}' > "$FAKE"
   # Started in a subshell so stopping it in teardown prints no job message.
   ( python3 "$BATS_TEST_TMPDIR/fake.py" "$FAKE" > "$BATS_TEST_TMPDIR/port" & echo $! > "$BATS_TEST_TMPDIR/pid" )
   for _ in $(seq 1 50); do [ -s "$BATS_TEST_TMPDIR/port" ] && break; sleep 0.1; done
+  [ -s "$BATS_TEST_TMPDIR/port" ] || { echo "fake server did not start"; return 1; }
   port="$(cat "$BATS_TEST_TMPDIR/port")"
   for app in prowlarr radarr sonarr; do
     up="$(echo "$app" | tr a-z A-Z)"
