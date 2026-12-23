@@ -183,6 +183,8 @@ Alerts arrive on your phone when:
 - Jellyfin or Immich is down for 10 minutes
 - a container stops or reports unhealthy
 - VPN port forwarding is on but Gluetun has had no forwarded port for 10 minutes (`downloads` module)
+- search sites stay paused for over an hour (`downloads` module; see
+  [docs/downloads.md](docs/downloads.md#search-sites-after-an-outage))
 - the last backup is more than 36 hours old
 - a macOS update is waiting
 
