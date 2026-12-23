@@ -105,3 +105,22 @@ EOF
   [ ! -e "$HC_STATE/alerts/immich-v3.5.0" ]
   [ -e "$HC_STATE/alerts/immich-down" ]
 }
+
+@test "alerts: a crash of the search site check is reported on the second run and keeps the paused alert" {
+  echo 'MODULES="core downloads"' >> "$HC_CONFIG"
+  py="$root/modules/downloads/indexer-recovery.py"
+  mkdir -p "$HC_STATE/alerts"; touch "$HC_STATE/alerts/indexers-paused"
+  echo 'raise KeyError("boom")' > "$py"
+  run sh "$root/modules/core/alerts.sh"
+  echo "$output" | grep -q KeyError                              # the error reaches alerts.log
+  [ -e "$HC_STATE/alerts/indexers-paused" ]
+  [ ! -e "$HC_STATE/alerts/indexers-check" ]
+  run sh "$root/modules/core/alerts.sh"
+  [ -e "$HC_STATE/alerts/indexers-paused" ]
+  [ -e "$HC_STATE/alerts/indexers-check" ]
+  grep -q 'Title: Search site check failed' "$STUB_LOG"
+  echo 'print("ok")' > "$py"
+  run sh "$root/modules/core/alerts.sh"
+  [ ! -e "$HC_STATE/alerts/indexers-paused" ]
+  [ ! -e "$HC_STATE/alerts/indexers-check" ]
+}
